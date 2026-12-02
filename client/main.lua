@@ -1,329 +1,180 @@
-QBCore = exports['qb-core']:GetCoreObject({ 'Functions' })
-inJail = false
-jailTime = 0
-currentJob = nil
-CellsBlip = nil
-TimeBlip = nil
-ShopBlip = nil
-local insidecanteen = false
-local insidefreedom = false
-local canteen_ped = 0
-local freedom_ped = 0
-local freedom
-local canteen
+-- vanta-prison client: getting put in a cell, the front desk, the canteen, blips and the uniform. The
+-- server decides the sentence and counts it down; this side only shows it and asks.
 
--- Functions
+Jail = { inJail = false, time = 0, job = nil, location = nil } -- shared with client/jobs.lua and prisonbreak.lua
 
---- This will create the blips for the cells, time check and shop
---- @return nil
-local function CreateCellsBlip()
-	if CellsBlip then
-		RemoveBlip(CellsBlip)
-	end
-	CellsBlip = AddBlipForCoord(Config.Locations['yard'].x, Config.Locations['yard'].y, Config.Locations['yard'].z)
+local blips = {}
+local peds = {}
 
-	SetBlipSprite(CellsBlip, 238)
-	SetBlipDisplay(CellsBlip, 4)
-	SetBlipScale(CellsBlip, 0.8)
-	SetBlipAsShortRange(CellsBlip, true)
-	SetBlipColour(CellsBlip, 4)
-	BeginTextCommandSetBlipName('STRING')
-	AddTextComponentSubstringPlayerName(Lang:t('info.cells_blip'))
-	EndTextCommandSetBlipName(CellsBlip)
-
-	if TimeBlip then
-		RemoveBlip(TimeBlip)
-	end
-	TimeBlip = AddBlipForCoord(Config.Locations['freedom'].x, Config.Locations['freedom'].y, Config.Locations['freedom'].z)
-
-	SetBlipSprite(TimeBlip, 466)
-	SetBlipDisplay(TimeBlip, 4)
-	SetBlipScale(TimeBlip, 0.8)
-	SetBlipAsShortRange(TimeBlip, true)
-	SetBlipColour(TimeBlip, 4)
-	BeginTextCommandSetBlipName('STRING')
-	AddTextComponentSubstringPlayerName(Lang:t('info.freedom_blip'))
-	EndTextCommandSetBlipName(TimeBlip)
+local function blip(name, coords, sprite, label)
+    if blips[name] then RemoveBlip(blips[name]) end
+    local b = AddBlipForCoord(coords.x, coords.y, coords.z)
+    SetBlipSprite(b, sprite)
+    SetBlipDisplay(b, 4)
+    SetBlipScale(b, 0.8)
+    SetBlipAsShortRange(b, true)
+    SetBlipColour(b, 4)
+    BeginTextCommandSetBlipName('STRING')
+    AddTextComponentSubstringPlayerName(label)
+    EndTextCommandSetBlipName(b)
+    blips[name] = b
 end
 
--- Add clothes to prisioner
-
-local function ApplyClothes()
-	local playerPed = PlayerPedId()
-	if DoesEntityExist(playerPed) then
-		Citizen.CreateThread(function()
-			SetPedArmour(playerPed, 0)
-			ClearPedBloodDamage(playerPed)
-			ResetPedVisibleDamage(playerPed)
-			ClearPedLastWeaponDamage(playerPed)
-			ResetPedMovementClipset(playerPed, 0)
-			local gender = QBCore.Functions.GetPlayerData().charinfo.gender
-			if gender == 0 then
-				TriggerEvent('qb-clothing:client:loadOutfit', Config.Uniforms.male)
-			else
-				TriggerEvent('qb-clothing:client:loadOutfit', Config.Uniforms.female)
-			end
-		end)
-	end
+local function createBlips()
+    blip('cells', Config.Locations.yard, 238, Lang:t('info.cells_blip'))
+    blip('desk', Config.Locations.freedom, 466, Lang:t('info.freedom_blip'))
+    blip('canteen', Config.Canteen.coords, 52, Lang:t('info.canteen_blip'))
 end
 
+local function removeBlips()
+    for name, b in pairs(blips) do RemoveBlip(b) blips[name] = nil end
+end
 
--- Events
+local function applyUniform()
+    local ped = PlayerPedId()
+    SetPedArmour(ped, 0)
+    ClearPedBloodDamage(ped)
+    ResetPedVisibleDamage(ped)
+    ClearPedLastWeaponDamage(ped)
+    ResetPedMovementClipset(ped, 0)
+    local data = Core.Functions.GetPlayerData()
+    local gender = data and data.charinfo and data.charinfo.gender or 0
+    TriggerEvent('vanta-clothing:client:loadOutfit', gender == 0 and Config.Uniforms.male or Config.Uniforms.female)
+end
 
-RegisterNetEvent('QBCore:Client:OnPlayerLoaded', function()
-	QBCore.Functions.GetPlayerData(function(PlayerData)
-		if PlayerData.metadata['injail'] > 0 then
-			TriggerEvent('prison:client:Enter', PlayerData.metadata['injail'])
-		end
-	end)
+local function fadeTo(c)
+    DoScreenFadeOut(500)
+    while not IsScreenFadedOut() do Wait(10) end
+    local ped = PlayerPedId()
+    SetEntityCoords(ped, c.x, c.y, c.z - 0.9, false, false, false, false)
+    SetEntityHeading(ped, c.w or 0.0)
+    Wait(500)
+    DoScreenFadeIn(1000)
+end
 
-	QBCore.Functions.TriggerCallback('prison:server:IsAlarmActive', function(active)
-		if active then
-			TriggerEvent('prison:client:JailAlarm', true)
-		end
-	end)
+local function leaveState()
+    Jail.inJail, Jail.time, Jail.job, Jail.location = false, 0, nil, nil
+    removeBlips()
+    TriggerEvent('vanta-prison:client:WorkChanged')
+end
 
-	if DoesEntityExist(canteen_ped) or DoesEntityExist(freedom_ped) then return end
-
-	local pedModel = `s_m_m_armoured_01`
-
-	RequestModel(pedModel)
-	while not HasModelLoaded(pedModel) do
-		Wait(0)
-	end
-
-	freedom_ped = CreatePed(0, pedModel, Config.Locations['freedom'].x, Config.Locations['freedom'].y, Config.Locations['freedom'].z, Config.Locations['freedom'].w, false, true)
-	FreezeEntityPosition(freedom_ped, true)
-	SetEntityInvincible(freedom_ped, true)
-	SetBlockingOfNonTemporaryEvents(freedom_ped, true)
-	TaskStartScenarioInPlace(freedom_ped, 'WORLD_HUMAN_CLIPBOARD', 0, true)
-
-	if not Config.UseTarget then return end
-
-	exports['qb-target']:AddTargetEntity(freedom_ped, {
-		options = {
-			{
-				type = 'client',
-				event = 'prison:client:Leave',
-				icon = 'fas fa-clipboard',
-				label = Lang:t('info.target_freedom_option'),
-				canInteract = function()
-					return inJail
-				end
-			}
-		},
-		distance = 2.5,
-	})
+-- The server put us in prison (a new sentence, a relog, or back in after not arriving)
+RegisterNetEvent('vanta-prison:client:Enter', function(data)
+    if type(data) ~= 'table' then return end
+    Jail.inJail, Jail.time, Jail.job, Jail.location = true, tonumber(data.time) or 0, data.job, data.location
+    createBlips()
+    TriggerEvent('vanta-prison:client:WorkChanged')
+    if data.resume then return end
+    if data.fresh then
+        Util.Notify(Lang:t('error.injail', { Time = Jail.time }), 'error')
+        TriggerServerEvent('InteractSound_SV:PlayOnSource', 'jail', 0.5)
+    end
+    if data.spawn then fadeTo(data.spawn) end
+    applyUniform()
+    if Jail.job then Util.Notify(Lang:t('error.do_some_work', { currentjob = Config.Jobs[Jail.job] }), 'error') end
 end)
 
-AddEventHandler('onResourceStart', function(resource)
-	if resource ~= GetCurrentResourceName() then return end
-	Wait(100)
-	if LocalPlayer.state['isLoggedIn'] then
-		QBCore.Functions.GetPlayerData(function(PlayerData)
-			if PlayerData.metadata['injail'] > 0 then
-				TriggerEvent('prison:client:Enter', PlayerData.metadata['injail'])
-			end
-		end)
-	end
-
-	QBCore.Functions.TriggerCallback('prison:server:IsAlarmActive', function(active)
-		if not active then return end
-		TriggerEvent('prison:client:JailAlarm', true)
-	end)
-
-	if DoesEntityExist(canteen_ped) or DoesEntityExist(freedom_ped) then return end
-
-	local pedModel = `s_m_m_armoured_01`
-
-	RequestModel(pedModel)
-	while not HasModelLoaded(pedModel) do
-		Wait(0)
-	end
-
-	freedom_ped = CreatePed(0, pedModel, Config.Locations['freedom'].x, Config.Locations['freedom'].y, Config.Locations['freedom'].z, Config.Locations['freedom'].w, false, true)
-	FreezeEntityPosition(freedom_ped, true)
-	SetEntityInvincible(freedom_ped, true)
-	SetBlockingOfNonTemporaryEvents(freedom_ped, true)
-	TaskStartScenarioInPlace(freedom_ped, 'WORLD_HUMAN_CLIPBOARD', 0, true)
-
-	if not Config.UseTarget then return end
-
-	exports['qb-target']:AddTargetEntity(freedom_ped, {
-		options = {
-			{
-				type = 'client',
-				event = 'prison:client:Leave',
-				icon = 'fas fa-clipboard',
-				label = Lang:t('info.target_freedom_option'),
-				canInteract = function()
-					return inJail
-				end
-			}
-		},
-		distance = 2.5,
-	})
+RegisterNetEvent('vanta-prison:client:Time', function(time)
+    Jail.time = tonumber(time) or 0
 end)
 
-RegisterNetEvent('QBCore:Client:OnPlayerUnload', function()
-	inJail = false
-	currentJob = nil
-	RemoveBlip(currentBlip)
+RegisterNetEvent('vanta-prison:client:Released', function(out)
+    leaveState()
+    TriggerEvent('chat:addMessage', { color = { 3, 132, 252 }, multiline = true, args = { 'SYSTEM', Lang:t('info.received_property') } })
+    if out then fadeTo(out) end
+    TriggerServerEvent('vanta-clothing:loadPlayerSkin')
 end)
 
-RegisterNetEvent('prison:client:Enter', function(time)
-	local invokingResource = GetInvokingResource()
-	if invokingResource and invokingResource ~= 'qb-policejob' and invokingResource ~= 'qb-ambulancejob' and invokingResource ~= GetCurrentResourceName() then
-		-- Use QBCore.Debug here for a quick and easy way to print to the console to grab your attention with this message
-		TriggerServerEvent('QBCore:DebugSomething', { ('Player with source %s tried to execute prison:client:Enter manually or from another resource which is not authorized to call this, invokedResource: %s'):format(GetPlayerServerId(PlayerId()), invokingResource) })
-		return
-	end
+RegisterNetEvent('vanta-prison:client:Escaped', leaveState)
 
-	QBCore.Functions.Notify(Lang:t('error.injail', { Time = time }), 'error')
+-- Old qb names. 'prison:client:Enter' is still sent by resources like vanta-ambulancejob after a jailed
+-- player leaves the infirmary; it only asks the server, which knows the real time left.
+local function sync() TriggerServerEvent('vanta-prison:server:Sync') end
+RegisterNetEvent('prison:client:Enter', sync)
+RegisterNetEvent('prison:client:UnjailPerson', sync)
+RegisterNetEvent('prison:client:Leave', function() TriggerServerEvent('vanta-prison:server:CheckOut') end)
 
-	TriggerEvent('chat:addMessage', {
-		color = { 3, 132, 252 },
-		multiline = true,
-		args = { 'SYSTEM', Lang:t('info.seized_property') }
-	})
-	DoScreenFadeOut(500)
-	while not IsScreenFadedOut() do
-		Wait(10)
-	end
-	local RandomStartPosition = Config.Locations.spawns[math.random(1, #Config.Locations.spawns)]
-	SetEntityCoords(PlayerPedId(), RandomStartPosition.coords.x, RandomStartPosition.coords.y, RandomStartPosition.coords.z - 0.9, 0, 0, 0, false)
-	SetEntityHeading(PlayerPedId(), RandomStartPosition.coords.w)
-	Wait(500)
+local function statusOnJoin()
+    local status = Core.Functions.TriggerCallback('vanta-prison:server:Status')
+    if type(status) ~= 'table' then return end
+    if status.alarm then TriggerEvent('prison:client:JailAlarm', true) end
+    TriggerEvent('vanta-prison:client:Status', status)
+end
 
-	inJail = true
-	jailTime = time
-	local tempJobs = {}
-	local i = 1
-	for k in pairs(Config.Locations.jobs) do
-		tempJobs[i] = k
-		i += 1
-	end
-	currentJob = tempJobs[math.random(1, #tempJobs)]
-	CreateJobBlip(true)
-	ApplyClothes()
-	TriggerServerEvent('prison:server:SetJailStatus', jailTime)
-	TriggerServerEvent('prison:server:SaveJailItems', jailTime)
-	TriggerServerEvent('InteractSound_SV:PlayOnSource', 'jail', 0.5)
-	CreateCellsBlip()
-	Wait(2000)
-	DoScreenFadeIn(1000)
-	QBCore.Functions.Notify(Lang:t('error.do_some_work', { currentjob = Config.Jobs[currentJob] }), 'error')
+RegisterNetEvent('Vanta:Client:OnPlayerLoaded', function()
+    sync()
+    CreateThread(statusOnJoin)
 end)
 
-RegisterNetEvent('prison:client:Leave', function()
-	if jailTime > 0 then
-		QBCore.Functions.Notify(Lang:t('info.timeleft', { JAILTIME = jailTime }))
-	else
-		jailTime = 0
-		TriggerServerEvent('prison:server:SetJailStatus', 0)
-		TriggerServerEvent('prison:server:GiveJailItems')
-		TriggerEvent('chat:addMessage', {
-			color = { 3, 132, 252 },
-			multiline = true,
-			args = { 'SYSTEM', Lang:t('info.received_property') }
-		})
-		inJail = false
-		RemoveBlip(currentBlip)
-		RemoveBlip(CellsBlip)
-		CellsBlip = nil
-		RemoveBlip(TimeBlip)
-		TimeBlip = nil
-		RemoveBlip(ShopBlip)
-		ShopBlip = nil
-		QBCore.Functions.Notify(Lang:t('success.free_'))
-		DoScreenFadeOut(500)
-		while not IsScreenFadedOut() do
-			Wait(10)
-		end
-		TriggerServerEvent('qb-clothes:loadPlayerSkin')
-		SetEntityCoords(PlayerPedId(), Config.Locations['outside'].x, Config.Locations['outside'].y, Config.Locations['outside'].z, false, false, false, false)
-		SetEntityHeading(PlayerPedId(), Config.Locations['outside'].w)
-		Wait(500)
-		DoScreenFadeIn(1000)
-	end
+RegisterNetEvent('Vanta:Client:OnPlayerUnload', leaveState)
+
+AddEventHandler('onResourceStart', function(name)
+    if name ~= GetCurrentResourceName() or not LocalPlayer.state.isLoggedIn then return end
+    sync()
+    CreateThread(statusOnJoin)
 end)
 
-RegisterNetEvent('prison:client:UnjailPerson', function()
-	if jailTime > 0 then
-		TriggerServerEvent('prison:server:SetJailStatus', 0)
-		TriggerServerEvent('prison:server:GiveJailItems')
-		TriggerEvent('chat:addMessage', {
-			color = { 3, 132, 252 },
-			multiline = true,
-			args = { 'SYSTEM', Lang:t('info.received_property') }
-		})
-		inJail = false
-		RemoveBlip(currentBlip)
-		RemoveBlip(CellsBlip)
-		CellsBlip = nil
-		RemoveBlip(TimeBlip)
-		TimeBlip = nil
-		RemoveBlip(ShopBlip)
-		ShopBlip = nil
-		QBCore.Functions.Notify(Lang:t('success.free_'))
-		DoScreenFadeOut(500)
-		while not IsScreenFadedOut() do
-			Wait(10)
-		end
-		TriggerServerEvent('qb-clothes:loadPlayerSkin')
-		SetEntityCoords(PlayerPedId(), Config.Locations['outside'].x, Config.Locations['outside'].y, Config.Locations['outside'].z, false, false, false, false)
-		SetEntityHeading(PlayerPedId(), Config.Locations['outside'].w)
-		Wait(500)
-		DoScreenFadeIn(1000)
-	end
-end)
+-- ── Front desk and canteen ─────────────────────────────────────────────────
 
--- Threads
+local function spawnPed(model, c)
+    model = Util.LoadModel(model)
+    if not model then return nil end
+    local ped = CreatePed(0, model, c.x, c.y, c.z - 1.0, c.w, false, true)
+    FreezeEntityPosition(ped, true)
+    SetEntityInvincible(ped, true)
+    SetBlockingOfNonTemporaryEvents(ped, true)
+    TaskStartScenarioInPlace(ped, 'WORLD_HUMAN_CLIPBOARD', 0, true)
+    SetModelAsNoLongerNeeded(model)
+    peds[#peds + 1] = ped
+    return ped
+end
+
+local function checkTime() TriggerServerEvent('vanta-prison:server:CheckOut') end
+local function canteen() TriggerServerEvent('vanta-prison:server:Canteen') end
+
+local function promptZone(c, text, action, show)
+    local inside = false
+    Zones.AddBox(c, 2.75, 2.75, { minZ = c.z - 2.0, maxZ = c.z + 2.0 }, function()
+        if not show() then return end
+        inside = true
+        exports['vanta-core']:DrawText(text, 'left')
+        CreateThread(function()
+            while inside do
+                if IsControlJustReleased(0, 38) then action() end
+                Wait(0)
+            end
+        end)
+    end, function()
+        if inside then exports['vanta-core']:HideText() end
+        inside = false
+    end)
+end
 
 CreateThread(function()
-	TriggerEvent('prison:client:JailAlarm', false)
-	while true do
-		local sleep = 1000
-		if jailTime > 0 and inJail then
-			Wait(1000 * 60)
-			sleep = 0
-			if jailTime > 0 and inJail then
-				jailTime -= 1
-				if jailTime <= 0 then
-					jailTime = 0
-					QBCore.Functions.Notify(Lang:t('success.timesup'), 'success', 10000)
-				end
-				TriggerServerEvent('prison:server:SetJailStatus', jailTime)
-			end
-		end
-		Wait(sleep)
-	end
+    local desk = spawnPed('s_m_m_armoured_01', Config.Locations.freedom)
+    local food = spawnPed(Config.Canteen.ped, Config.Canteen.coords)
+    if Config.UseTarget then
+        while GetResourceState('vanta-target') ~= 'started' do Wait(100) end -- target points need it running
+        if desk then
+            exports['vanta-target']:AddTargetEntity(desk, {
+                options = { { icon = 'fas fa-clipboard', label = Lang:t('info.target_freedom_option'), action = checkTime } },
+                distance = 2.5,
+            })
+        end
+        if food then
+            exports['vanta-target']:AddTargetEntity(food, {
+                options = { { icon = 'fas fa-utensils', label = Lang:t('info.target_canteen_option'), action = canteen, canInteract = function() return Jail.inJail end } },
+                distance = 2.5,
+            })
+        end
+    else
+        promptZone(Config.Locations.freedom, Lang:t('info.freedom_interaction'), checkTime, function() return true end)
+        promptZone(Config.Canteen.coords, Lang:t('info.canteen_interaction'), canteen, function() return Jail.inJail end)
+    end
 end)
 
-CreateThread(function()
-	if not Config.UseTarget then
-		freedom = BoxZone:Create(vector3(Config.Locations['freedom'].x, Config.Locations['freedom'].y, Config.Locations['freedom'].z), 2.75, 2.75, {
-			name = 'freedom',
-			debugPoly = false,
-		})
-		freedom:onPlayerInOut(function(isPointInside)
-			insidefreedom = isPointInside
-			if isPointInside then
-				CreateThread(function()
-					while insidefreedom do
-						if IsControlJustReleased(0, 38) then
-							exports['qb-core']:KeyPressed()
-							exports['qb-core']:HideText()
-							TriggerEvent('prison:client:Leave')
-							break
-						end
-						Wait(0)
-					end
-				end)
-				exports['qb-core']:DrawText('[E] Check Time', 'left')
-			else
-				exports['qb-core']:HideText()
-			end
-		end)
-	end
+AddEventHandler('onResourceStop', function(name)
+    if name ~= GetCurrentResourceName() then return end
+    for _, ped in ipairs(peds) do if DoesEntityExist(ped) then DeleteEntity(ped) end end
+    removeBlips()
 end)

@@ -24,6 +24,7 @@ local Translations = {
         ["job_interaction"] = "[E] Electricity Work",
         ["job_interaction_target"] = "Do %{job} Work",
         ["received_property"] = "You got your property back..",
+        ["property_left"] = "Not everything fit. The rest is waiting at the front desk.",
         ["seized_property"] = "Your property has been seized, you'll get everything back when your time is up..",
         ["cells_blip"] = "Cells",
         ["freedom_blip"] = "Jail Front Desk",
@@ -31,11 +32,18 @@ local Translations = {
         ["work_blip"] = "Prison Work",
         ["target_freedom_option"] = "Check Time",
         ["target_canteen_option"] = "Get Food",
+        ["freedom_interaction"] = "[E] Check Time",
+        ["canteen_interaction"] = "[E] Canteen",
         ["police_alert_title"] = "New Call",
         ["police_alert_description"] = "Prison Outbreak",
         ["connecting_device"] = "Connecting Device",
-        ["working_electricity"] = "Connecting Wires"
-    }
+        ["working_electricity"] = "Connecting Wires",
+        ["system_lockdown"] = "SYSTEM LOCKDOWN",
+        ["system_breach"] = "SYSTEM BREACH",
+    },
+    progress = {
+        ["cancel_hint"] = "[X] Cancel",
+    },
 }
 
 Lang = Lang or Locale:new({

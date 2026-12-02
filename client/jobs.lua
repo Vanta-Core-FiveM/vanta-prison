@@ -1,163 +1,101 @@
-local currentLocation = 1
-currentBlip = 0
-local isWorking = false
+-- Prison work: go to the marked spot and do the job. The server gave us the spot, picks how long it takes,
+-- checks we stayed there and rolls the time off; this side shows the blip, the prompt and the timer.
 
--- Functions
+local workBlip = nil
+local working = false
 
---- This will create the blip for the current prison job and give a reward if they were done with the previous one
---- @param noItem boolean | nil
---- @return nil
-function CreateJobBlip(noItem) -- Used globally
-    if DoesBlipExist(currentBlip) then
-        RemoveBlip(currentBlip)
-    end
-    local coords = Config.Locations.jobs[currentJob][currentLocation].coords.xyz
-    currentBlip = AddBlipForCoord(coords.x, coords.y, coords.z)
-    SetBlipSprite(currentBlip, 402)
-    SetBlipDisplay(currentBlip, 4)
-    SetBlipScale(currentBlip, 0.8)
-    SetBlipAsShortRange(currentBlip, true)
-    SetBlipColour(currentBlip, 1)
+local function refreshBlip()
+    if workBlip then RemoveBlip(workBlip) workBlip = nil end
+    if not Jail.inJail or not Jail.job or not Jail.location then return end
+    local c = Config.Locations.jobs[Jail.job][Jail.location].coords
+    workBlip = AddBlipForCoord(c.x, c.y, c.z)
+    SetBlipSprite(workBlip, 402)
+    SetBlipDisplay(workBlip, 4)
+    SetBlipScale(workBlip, 0.8)
+    SetBlipAsShortRange(workBlip, true)
+    SetBlipColour(workBlip, 1)
     BeginTextCommandSetBlipName('STRING')
     AddTextComponentSubstringPlayerName(Lang:t('info.work_blip'))
-    EndTextCommandSetBlipName(currentBlip)
-    if noItem then return end
-    TriggerServerEvent('prison:server:CheckChance')
+    EndTextCommandSetBlipName(workBlip)
 end
 
---- This will check all job locations of the current job to check if they're done or not
---- @return boolean
-local function CheckAllLocations()
-    local amount = 0
-    for i = 1, #Config.Locations.jobs[currentJob] do
-        local current = Config.Locations.jobs[currentJob][i]
-        if current.done then
-            amount += 1
-        end
-    end
-    return amount == #Config.Locations.jobs[currentJob]
+AddEventHandler('vanta-prison:client:WorkChanged', refreshBlip)
+
+RegisterNetEvent('vanta-prison:client:Work', function(job, location)
+    Jail.job, Jail.location = job, location
+    refreshBlip()
+end)
+
+local function isCurrent(job, i)
+    return Jail.inJail and not working and Jail.job == job and Jail.location == i
 end
 
---- This will reset all location of the current job
---- @return nil
-local function ResetLocations()
-    for i = 1, #Config.Locations.jobs[currentJob] do
-        Config.Locations.jobs[currentJob][i].done = false
-    end
-end
-
---- This will set the job as done and give a new location at the same time for you to continue the job and give you some time cut as a reward
---- @return nil
-local function JobDone()
-    if not Config.Locations.jobs[currentJob][currentLocation].done then return end
-    if math.random(1, 100) <= 50 then
-        QBCore.Functions.Notify(Lang:t('success.time_cut'))
-        jailTime -= math.random(1, 2)
-    end
-    if CheckAllLocations() then ResetLocations() end
-    local newLocation = math.random(1, #Config.Locations.jobs[currentJob])
-    while newLocation == currentLocation or Config.Locations.jobs[currentJob][newLocation].done do
-        Wait(0)
-        newLocation = math.random(1, #Config.Locations.jobs[currentJob])
-    end
-    currentLocation = newLocation
-    CreateJobBlip()
-end
-
---- This will be triggered once you interact with a job location to perform your job at
---- @return nil
-local function StartWork()
-    isWorking = true
-    Config.Locations.jobs[currentJob][currentLocation].done = true
-    QBCore.Functions.Progressbar('work_electric', Lang:t('info.working_electricity'), math.random(5000, 10000), false, true, {
+local function startWork(job, i)
+    if not isCurrent(job, i) or Util.Busy() then return end
+    working = true
+    local duration = Core.Functions.TriggerCallback('vanta-prison:server:WorkStart', i)
+    if not duration then working = false return end
+    Util.Progress({
+        label = Lang:t('info.working_electricity'),
+        duration = duration,
         disableMovement = true,
-        disableCarMovement = true,
-        disableMouse = false,
-        disableCombat = true,
-    }, {
-        animDict = 'anim@gangops@facility@servers@',
-        anim = 'hotwire',
-        flags = 16,
-    }, {}, {}, function() -- Done
-        isWorking = false
-        StopAnimTask(PlayerPedId(), 'anim@gangops@facility@servers@', 'hotwire', 1.0)
-        JobDone()
-    end, function() -- Cancel
-        isWorking = false
-        StopAnimTask(PlayerPedId(), 'anim@gangops@facility@servers@', 'hotwire', 1.0)
-        QBCore.Functions.Notify(Lang:t('error.cancelled'), 'error')
+        anim = { dict = 'anim@gangops@facility@servers@', clip = 'hotwire', flags = 16 },
+    }, function()
+        working = false
+        TriggerServerEvent('vanta-prison:server:WorkFinish')
+    end, function()
+        working = false
+        TriggerServerEvent('vanta-prison:server:Cancel')
+        Util.Notify(Lang:t('error.cancelled'), 'error')
     end)
 end
 
--- Threads
-
 CreateThread(function()
-    local isInside = false
-    local lastLocation = nil
-    local verifiedLocation = 0
-    local textShown = false
-    for k in pairs(Config.Locations.jobs) do
-        for i = 1, #Config.Locations.jobs[k] do
-            local current = Config.Locations.jobs[k][i]
+    if Config.UseTarget then while GetResourceState('vanta-target') ~= 'started' do Wait(100) end end -- target points need it running
+    for job, spots in pairs(Config.Locations.jobs) do
+        for i, spot in ipairs(spots) do
+            local c = spot.coords
             if Config.UseTarget then
-                exports['qb-target']:AddBoxZone('work_' .. k .. '_' .. i, current.coords.xyz, 1.5, 1.6, {
-                    name = 'work_' .. k .. '_' .. i,
-                    heading = 12.0,
-                    debugPoly = false,
-                    minZ = 19,
-                    maxZ = 219
+                exports['vanta-target']:AddBoxZone('vanta_prison_work_' .. job .. '_' .. i, vector3(c.x, c.y, c.z), 1.5, 1.6, {
+                    name = 'vanta_prison_work_' .. job .. '_' .. i, heading = 12.0, minZ = c.z - 2.0, maxZ = c.z + 2.0,
                 }, {
-                    options = {
-                        {
-                            icon = 'fa-solid fa-bolt',
-                            label = Lang:t('info.job_interaction_target', { job = Config.Jobs[k] }),
-                            canInteract = function()
-                                return inJail and currentJob and not Config.Locations.jobs[k][i].done and not isWorking and i == currentLocation
-                            end,
-                            action = function()
-                                StartWork()
-                            end
-                        }
-                    },
-                    distance = 2.5
+                    options = { {
+                        icon = 'fas fa-bolt',
+                        label = Lang:t('info.job_interaction_target', { job = Config.Jobs[job] or job }),
+                        canInteract = function() return isCurrent(job, i) end,
+                        action = function() CreateThread(function() startWork(job, i) end) end,
+                    } },
+                    distance = 2.5,
                 })
             else
-                local jobZone = BoxZone:Create(current.coords.xyz, 3.0, 5.0, {
-                    name = 'work_' .. k .. '_' .. i,
-                    debugPoly = false,
-                })
-                lastLocation = i
-                jobZone:onPlayerInOut(function(isPointInside)
-                    isInside = isPointInside and inJail and currentJob and not Config.Locations.jobs[k][i].done and not isWorking
-                    if isInside then
-                        exports['qb-core']:DrawText(Lang:t('info.job_interaction'), 'left')
-                    else
-                        verifiedLocation = currentLocation
-                        exports['qb-core']:HideText()
-                    end
+                local inside = false
+                Zones.AddBox(c, 3.0, 3.0, { minZ = c.z - 2.0, maxZ = c.z + 2.0 }, function()
+                    inside = true
+                    CreateThread(function()
+                        local shown = false
+                        while inside do
+                            local can = isCurrent(job, i)
+                            if can ~= shown then
+                                shown = can
+                                if can then exports['vanta-core']:DrawText(Lang:t('info.job_interaction'), 'left') else exports['vanta-core']:HideText() end
+                            end
+                            if can and IsControlJustReleased(0, 38) then
+                                exports['vanta-core']:HideText()
+                                shown = false
+                                startWork(job, i)
+                            end
+                            Wait(0)
+                        end
+                        if shown then exports['vanta-core']:HideText() end
+                    end)
+                end, function()
+                    inside = false
                 end)
             end
-            Config.Locations.jobs[k][i].done = false
         end
     end
-    if not Config.UseTarget then
-        while true do
-            local sleep = 1000
-            if isInside then
-                if verifiedLocation ~= lastLocation then
-                    textShown = true
-                    sleep = 0
-                    if IsControlJustReleased(0, 38) then
-                        StartWork()
-                        lastLocation = currentLocation
-                        sleep = 1000
-                    end
-                elseif textShown then
-                    exports['qb-core']:HideText()
-                    textShown = false
-                end
-            end
-            Wait(sleep)
-        end
-    end
+end)
+
+AddEventHandler('onResourceStop', function(name)
+    if name == GetCurrentResourceName() and workBlip then RemoveBlip(workBlip) end
 end)

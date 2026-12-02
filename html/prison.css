@@ -1,0 +1,18 @@
+/* vanta-prison: the gate hacking skill check. Components and colours come from vanta.css. */
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; font-family: var(--v-font); color: var(--v-text); }
+.is-hidden { display: none !important; }
+
+.skill { position: fixed; left: 50%; bottom: 16vh; transform: translateX(-50%); width: min(420px, calc(100vw - 32px)); }
+.skill__body { padding: 16px 18px; background: rgba(10, 11, 15, 0.94); animation: pop 0.2s var(--v-ease) both; }
+.skill__head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px; }
+.skill__head strong { font-size: 15px; }
+.skill__head small { color: var(--v-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.skill__track { position: relative; height: 14px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.skill__zone { position: absolute; top: 0; bottom: 0; border-radius: 7px; background: var(--v-accent); box-shadow: 0 0 14px var(--v-accent-glow); }
+.skill__needle { position: absolute; top: -3px; bottom: -3px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: #fff; box-shadow: 0 0 8px rgba(255, 255, 255, 0.8); }
+.skill.is-hit .skill__zone { background: var(--v-success); }
+.skill.is-miss .skill__zone { background: var(--v-danger); }
+.skill__hint { margin: 10px 0 0; color: var(--v-text-3); font-size: 12px; text-align: center; }
+kbd { padding: 1px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.1); color: var(--v-text); font: 600 11px var(--v-font); }
+
+@keyframes pop { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: none; } }

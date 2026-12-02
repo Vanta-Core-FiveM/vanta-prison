@@ -1,38 +1,12 @@
-local sharedItems = exports['qb-core']:GetShared('Items')
+-- Prison break: hacking the gates with an electronickit (and a gatecrack), the lockdown, the alarm and the
+-- police alert. The server checks the gate, the items and the time, and decides what happens; escapes
+-- are noticed by the server too (it watches where prisoners are).
 
-local currentGate = 0
-local requiredItemsShowed = false
-local requiredItems = {}
-local inRange = false
-local securityLockdown = false
-local PlayerJob = {}
-local Gates = {
-    [1] = {
-        gatekey = 13,
-        coords = vector3(1845.99, 2604.7, 45.58),
-        hit = false,
-    },
-    [2] = {
-        gatekey = 14,
-        coords = vector3(1819.47, 2604.67, 45.56),
-        hit = false,
-    },
-    [3] = {
-        gatekey = 15,
-        coords = vector3(1804.74, 2616.311, 45.61),
-        hit = false,
-    }
-}
+local gatesHit = {}
+local lockdown = false
+local requiredShown = false
 
--- Functions
-
---- This will draw 3d text at the given location with the given text
---- @param x number
---- @param y number
---- @param z number
---- @param text string
---- @return nil
-local function DrawText3D(x, y, z, text)
+local function drawText3D(c, text)
     SetTextScale(0.35, 0.35)
     SetTextFont(4)
     SetTextProportional(1)
@@ -40,194 +14,123 @@ local function DrawText3D(x, y, z, text)
     BeginTextCommandDisplayText('STRING')
     SetTextCentre(true)
     AddTextComponentSubstringPlayerName(text)
-    SetDrawOrigin(x, y, z, 0)
+    SetDrawOrigin(c.x, c.y, c.z, 0)
     EndTextCommandDisplayText(0.0, 0.0)
-    local factor = (string.len(text)) / 370
-    DrawRect(0.0, 0.0 + 0.0125, 0.017 + factor, 0.03, 0, 0, 0, 75)
+    DrawRect(0.0, 0.0125, 0.017 + string.len(text) / 370, 0.03, 0, 0, 0, 75)
     ClearDrawOrigin()
 end
 
--- Events
+local function isPolice()
+    local data = Core.Functions.GetPlayerData()
+    local job = data and data.job or {}
+    return Config.JailJobs[job.name] == true or job.type == 'leo'
+end
 
-AddEventHandler('onResourceStart', function(resource)
-    if resource ~= GetCurrentResourceName() then return end
-    PlayerJob = QBCore.Functions.GetPlayerData().job
-end)
-
-RegisterNetEvent('QBCore:Client:OnPlayerLoaded', function()
-    PlayerJob = QBCore.Functions.GetPlayerData().job
-end)
-
-RegisterNetEvent('QBCore:Client:OnPlayerUpdated', function(key, val)
-    if key == 'job' then
-        local JobInfo = val
-        PlayerJob = JobInfo
-    elseif key == 'all' then
-        local JobInfo = val.job
-        PlayerJob = JobInfo
-    end
-end)
-
+-- Using the kit (the server also starts this when the item is used from the inventory)
 RegisterNetEvent('electronickit:UseElectronickit', function()
-    if currentGate ~= 0 and not securityLockdown and not Gates[currentGate].hit then
-        local hasItem = QBCore.Functions.HasItem('gatecrack')
-        if hasItem then
-            TriggerEvent('qb-inventory:client:requiredItems', requiredItems, false)
-            QBCore.Functions.Progressbar('hack_gate', Lang:t('info.connecting_device'), math.random(5000, 10000), false, true, {
-                disableMovement = true,
-                disableCarMovement = true,
-                disableMouse = false,
-                disableCombat = true,
-            }, {
-                animDict = 'anim@gangops@facility@servers@',
-                anim = 'hotwire',
-                flags = 16,
-            }, {}, {}, function()                                      -- Done
-                StopAnimTask(PlayerPedId(), 'anim@gangops@facility@servers@', 'hotwire', 1.0)
-                local success = exports['qb-minigames']:Hacking(5, 30) -- code block size & seconds to solve
-                if success then
-                    TriggerServerEvent('prison:server:SetGateHit', currentGate)
-                    TriggerServerEvent('qb-doorlock:server:updateState', Gates[currentGate].gatekey, false, false, false, true)
-                else
-                    TriggerServerEvent('prison:server:SecurityLockdown')
-                end
-            end, function() -- Cancel
-                StopAnimTask(PlayerPedId(), 'anim@gangops@facility@servers@', 'hotwire', 1.0)
-                QBCore.Functions.Notify(Lang:t('error.cancelled'), 'error')
-            end)
-        else
-            QBCore.Functions.Notify(Lang:t('error.item_missing'), 'error')
-        end
-    end
+    TriggerServerEvent('vanta-prison:server:Hack')
+end)
+
+-- The server accepted the hack: connect the device for as long as it said, then the skill check
+RegisterNetEvent('vanta-prison:client:Hack', function(_, duration, difficulty)
+    if Util.Busy() then return end
+    Util.Progress({
+        label = Lang:t('info.connecting_device'),
+        duration = tonumber(duration) or 5000,
+        disableMovement = true,
+        anim = { dict = 'anim@gangops@facility@servers@', clip = 'hotwire', flags = 16 },
+    }, function()
+        local success = Util.SkillCheck(difficulty)
+        TriggerServerEvent('vanta-prison:server:HackDone', success)
+    end, function()
+        TriggerServerEvent('vanta-prison:server:Cancel')
+        Util.Notify(Lang:t('error.cancelled'), 'error')
+    end)
 end)
 
 RegisterNetEvent('prison:client:SetLockDown', function(isLockdown)
-    securityLockdown = isLockdown
-    if not securityLockdown or not inJail then return end
-    TriggerEvent('chat:addMessage', {
-        color = { 255, 0, 0 },
-        multiline = true,
-        args = { 'HOSTAGE', Lang:t('error.security_activated') }
-    })
-end)
-
-RegisterNetEvent('prison:client:PrisonBreakAlert', function()
-    local coords = vector3(Config.Locations['middle'].coords.x, Config.Locations['middle'].coords.y, Config.Locations['middle'].coords.z)
-    local alertData = { title = Lang:t('info.police_alert_title'), coords = { x = coords.x, y = coords.y, z = coords.z }, description = Lang:t('info.police_alert_description') }
-    TriggerEvent('qb-phone:client:addPoliceAlert', alertData)
-    TriggerEvent('police:client:policeAlert', coords, Lang:t('info.police_alert_description'))
-
-    local BreakBlip = AddBlipForCoord(coords.x, coords.y, coords.z)
-    TriggerServerEvent('prison:server:JailAlarm')
-    SetBlipSprite(BreakBlip, 161)
-    SetBlipScale(BreakBlip, 3.0)
-    SetBlipColour(BreakBlip, 3)
-    PulseBlip(BreakBlip)
-    PlaySound(-1, 'Lose_1st', 'GTAO_FM_Events_Soundset', 0, 0, 1)
-    Wait(100)
-    PlaySoundFrontend(-1, 'Beep_Red', 'DLC_HEIST_HACKING_SNAKE_SOUNDS', 1)
-    Wait(100)
-    PlaySound(-1, 'Lose_1st', 'GTAO_FM_Events_Soundset', 0, 0, 1)
-    Wait(100)
-    PlaySoundFrontend(-1, 'Beep_Red', 'DLC_HEIST_HACKING_SNAKE_SOUNDS', 1)
-    Wait((1000 * 60 * 5))
-    RemoveBlip(BreakBlip)
+    lockdown = isLockdown == true
+    if not lockdown or not Jail.inJail then return end
+    TriggerEvent('chat:addMessage', { color = { 255, 0, 0 }, multiline = true, args = { 'HOSTAGE', Lang:t('error.security_activated') } })
 end)
 
 RegisterNetEvent('prison:client:SetGateHit', function(key, isHit)
-    Gates[key].hit = isHit
+    if Config.Gates[key] then gatesHit[key] = isHit == true end
 end)
 
+AddEventHandler('vanta-prison:client:Status', function(status)
+    lockdown = status.lockdown == true
+    gatesHit = {}
+    for k, v in pairs(status.gates or {}) do gatesHit[tonumber(k) or k] = v == true end
+end)
+
+-- Sent by the server to police on duty
+RegisterNetEvent('prison:client:PrisonBreakAlert', function()
+    local c = Config.Locations.middle
+    TriggerEvent('police:client:policeAlert', vector3(c.x, c.y, c.z), Lang:t('info.police_alert_description'))
+    local breakBlip = AddBlipForCoord(c.x, c.y, c.z)
+    SetBlipSprite(breakBlip, 161)
+    SetBlipScale(breakBlip, 3.0)
+    SetBlipColour(breakBlip, 3)
+    PulseBlip(breakBlip)
+    PlaySound(-1, 'Lose_1st', 'GTAO_FM_Events_Soundset', 0, 0, 1)
+    Wait(100)
+    PlaySoundFrontend(-1, 'Beep_Red', 'DLC_HEIST_HACKING_SNAKE_SOUNDS', 1)
+    Wait(100)
+    PlaySound(-1, 'Lose_1st', 'GTAO_FM_Events_Soundset', 0, 0, 1)
+    Wait(100)
+    PlaySoundFrontend(-1, 'Beep_Red', 'DLC_HEIST_HACKING_SNAKE_SOUNDS', 1)
+    Wait(Config.AlarmMinutes * 60000)
+    RemoveBlip(breakBlip)
+end)
+
+-- The prison alarm (an interior prop from prison_map plus the alarm sound)
 RegisterNetEvent('prison:client:JailAlarm', function(toggle)
-    if toggle then
-        local alarmIpl = GetInteriorAtCoordsWithType(1787.004, 2593.1984, 45.7978, 'int_prison_main')
-
-        RefreshInterior(alarmIpl)
-        EnableInteriorProp(alarmIpl, 'prison_alarm')
-
-        CreateThread(function()
-            while not PrepareAlarm('PRISON_ALARMS') do
-                Wait(100)
-            end
-            StartAlarm('PRISON_ALARMS', true)
-        end)
-    else
-        local alarmIpl = GetInteriorAtCoordsWithType(1787.004, 2593.1984, 45.7978, 'int_prison_main')
-
-        RefreshInterior(alarmIpl)
-        DisableInteriorProp(alarmIpl, 'prison_alarm')
-
-        CreateThread(function()
-            while not PrepareAlarm('PRISON_ALARMS') do
-                Wait(100)
-            end
-            StopAllAlarms(true)
-        end)
+    local interior = GetInteriorAtCoordsWithType(1787.004, 2593.1984, 45.7978, 'int_prison_main')
+    if interior ~= 0 then
+        RefreshInterior(interior)
+        if toggle then EnableInteriorProp(interior, 'prison_alarm') else DisableInteriorProp(interior, 'prison_alarm') end
     end
+    CreateThread(function()
+        local tries = 0
+        while not PrepareAlarm('PRISON_ALARMS') and tries < 50 do tries = tries + 1 Wait(100) end
+        if toggle then StartAlarm('PRISON_ALARMS', true) else StopAllAlarms(true) end
+    end)
 end)
 
--- Threads
-
+-- Gate text and the required-items hint
 CreateThread(function()
-    Wait(500)
-    requiredItems = {
-        [1] = { name = sharedItems['electronickit']['name'], image = sharedItems['electronickit']['image'] },
-        [2] = { name = sharedItems['gatecrack']['name'], image = sharedItems['gatecrack']['image'] },
-    }
     while true do
-        inRange = false
-        currentGate = 0
         local sleep = 1000
-        if PlayerJob?.name ~= 'police' then
+        local near = nil
+        if LocalPlayer.state.isLoggedIn and not isPolice() then
             local pos = GetEntityCoords(PlayerPedId())
-            for k in pairs(Gates) do
-                local dist = #(pos - Gates[k].coords)
-                if dist < 1.5 then
-                    currentGate = k
-                    inRange = true
-                    if securityLockdown then
-                        sleep = 0
-                        DrawText3D(Gates[k].coords.x, Gates[k].coords.y, Gates[k].coords.z, '~r~SYSTEM LOCKDOWN')
-                    elseif Gates[k].hit then
-                        sleep = 0
-                        DrawText3D(Gates[k].coords.x, Gates[k].coords.y, Gates[k].coords.z, 'SYSTEM BREACH')
-                    elseif not requiredItemsShowed then
-                        requiredItemsShowed = true
-                        TriggerEvent('qb-inventory:client:requiredItems', requiredItems, true)
-                    end
+            for k, gate in pairs(Config.Gates) do
+                if #(pos - gate.coords) < 1.5 then near = k break end
+            end
+        end
+        if near then
+            local gate = Config.Gates[near]
+            if lockdown then
+                sleep = 0
+                drawText3D(gate.coords, '~r~' .. Lang:t('info.system_lockdown'))
+            elseif gatesHit[near] then
+                sleep = 0
+                drawText3D(gate.coords, Lang:t('info.system_breach'))
+            elseif not requiredShown then
+                requiredShown = true
+                local items = Core.Shared.Items
+                if items.electronickit and items.gatecrack then
+                    TriggerEvent('vanta-inventory:client:requiredItems', {
+                        { name = items.electronickit.name, image = items.electronickit.image },
+                        { name = items.gatecrack.name, image = items.gatecrack.image },
+                    }, true)
                 end
             end
-
-            if not inRange then
-                if requiredItemsShowed then
-                    requiredItemsShowed = false
-                    TriggerEvent('qb-inventory:client:requiredItems', requiredItems, false)
-                end
-            end
+        elseif requiredShown then
+            requiredShown = false
+            TriggerEvent('vanta-inventory:client:requiredItems', {}, false)
         end
         Wait(sleep)
-    end
-end)
-
-CreateThread(function()
-    while true do
-        local pos = GetEntityCoords(PlayerPedId(), true)
-        if #(pos.xy - vec2(Config.Locations['middle'].x, Config.Locations['middle'].y)) > 200 and inJail then
-            inJail = false
-            jailTime = 0
-            RemoveBlip(currentBlip)
-            RemoveBlip(CellsBlip)
-            CellsBlip = nil
-            RemoveBlip(TimeBlip)
-            TimeBlip = nil
-            RemoveBlip(ShopBlip)
-            ShopBlip = nil
-            TriggerServerEvent('prison:server:SecurityLockdown')
-            TriggerEvent('prison:client:PrisonBreakAlert')
-            TriggerServerEvent('prison:server:SetJailStatus', 0)
-            TriggerServerEvent('prison:server:GiveJailItems', true)
-            QBCore.Functions.Notify(Lang:t('error.escaped'), 'error')
-        end
-        Wait(1000)
     end
 end)
